@@ -335,27 +335,40 @@ class IOSKeyboardView(context: Context) : View(context) {
         invalidate()
     }
 
+    private val showBottomChin: Boolean
+        get() = bottomChinEnabled && !isLandscape
+
     private fun effectiveRowHeightDp(): Float {
         return if (isLandscape) {
-            (heightPreset.rowHeightDp * 0.76f).coerceIn(31f, 38f)
+            val maxAllowedPx = (resources.displayMetrics.heightPixels * 0.46f)
+            val overheadPx = (if (theme.topCornerRadiusDp > 0f) dp(GLASS_TOP_INSET_DP) else 0f) +
+                (if (suggestionBarEnabled) dp(effectiveSuggestionBarDp()) else dp(TOP_NO_BAR_PAD_DP)) +
+                dp(3f) + dp(5f) * 3f + dp(6f)
+            val maxRowDp = ((maxAllowedPx - overheadPx) / 4f / density).coerceIn(22f, 32f)
+            (heightPreset.rowHeightDp * 0.62f).coerceIn(24f, maxRowDp)
         } else {
             heightPreset.rowHeightDp
         }
     }
 
-    private fun effectiveRowGapDp(): Float = if (isLandscape) 7.5f else ROW_GAP_DP
-    private fun effectiveSuggestionBarDp(): Float = if (isLandscape) 36f else SUGGESTION_BAR_DP
-    private fun effectiveBottomChinDp(): Float = if (isLandscape) 30f else BOTTOM_CHIN_DP
+    private fun effectiveRowGapDp(): Float = if (isLandscape) 5f else ROW_GAP_DP
+    private fun effectiveSuggestionBarDp(): Float = if (isLandscape) 28f else SUGGESTION_BAR_DP
+    private fun effectiveBottomChinDp(): Float = if (isLandscape) 0f else BOTTOM_CHIN_DP
 
     fun calculateDesiredHeightPx(): Int {
         val topInset = if (theme.topCornerRadiusDp > 0f) dp(GLASS_TOP_INSET_DP) else 0f
         val suggestionH = if (suggestionBarEnabled) dp(effectiveSuggestionBarDp()) else dp(TOP_NO_BAR_PAD_DP)
         val rowH = dp(effectiveRowHeightDp())
         val rowGap = dp(effectiveRowGapDp())
-        val keysTopPad = dp(if (isLandscape) 3.5f else KEYS_TOP_PAD_DP)
-        val keysBottomPad = dp(if (isLandscape) 4f else KEYS_BOTTOM_PAD_DP)
-        val chinH = if (bottomChinEnabled) dp(effectiveBottomChinDp()) else dp(6f)
-        return (topInset + suggestionH + keysTopPad + rowH * 4f + rowGap * 3f + keysBottomPad + chinH).toInt()
+        val keysTopPad = dp(if (isLandscape) 3f else KEYS_TOP_PAD_DP)
+        val keysBottomPad = dp(if (isLandscape) 3f else KEYS_BOTTOM_PAD_DP)
+        val chinH = if (showBottomChin) dp(effectiveBottomChinDp()) else dp(if (isLandscape) 3f else 6f)
+        val raw = (topInset + suggestionH + keysTopPad + rowH * 4f + rowGap * 3f + keysBottomPad + chinH).toInt()
+        return if (isLandscape) {
+            raw.coerceAtMost((resources.displayMetrics.heightPixels * 0.48f).toInt())
+        } else {
+            raw
+        }
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
@@ -577,8 +590,8 @@ class IOSKeyboardView(context: Context) : View(context) {
             drawKey(canvas, key, isPressed, cornerR, shadowOffsetY)
         }
 
-        // 4. Optional iPhone-style Bottom Chin (Globe left, Keyboard Dismiss right)
-        if (bottomChinEnabled) {
+        // 4. Optional iPhone-style Bottom Chin (Globe left, Keyboard Dismiss right; hidden in landscape)
+        if (showBottomChin) {
             drawBottomChin(canvas, w, h)
         }
 
@@ -1239,8 +1252,8 @@ class IOSKeyboardView(context: Context) : View(context) {
             return
         }
 
-        // 2. Bottom Chin (Globe left, Dismiss right)
-        if (bottomChinEnabled && y >= chinTopPx - dp(2f)) {
+        // 2. Bottom Chin (Globe left, Dismiss right; hidden in landscape)
+        if (showBottomChin && y >= chinTopPx - dp(2f)) {
             val action = when {
                 x <= width * 0.38f -> KeyCode.GLOBE
                 x >= width * 0.62f -> KeyCode.DISMISS

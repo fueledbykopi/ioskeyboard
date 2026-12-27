@@ -213,9 +213,20 @@ class IKeysInputMethodService : InputMethodService(), IOSKeyboardView.Callback, 
         keyboardView?.cancelAllActiveSessions()
     }
 
+    override fun onEvaluateFullscreenMode(): Boolean = false
+
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         keyboardView?.onOrientationOrMetricsChanged()
+        val kb = keyboardView
+        if (kb != null) {
+            emojiPanelView?.let { emoji ->
+                emoji.layoutParams = emoji.layoutParams.apply {
+                    height = kb.calculateDesiredHeightPx()
+                }
+                emoji.requestLayout()
+            }
+        }
         syncPreferencesToEnginesAndUi()
     }
 
@@ -397,23 +408,27 @@ class IKeysInputMethodService : InputMethodService(), IOSKeyboardView.Callback, 
             return
         }
 
-        // 1. Delete active text selection only when one is known to exist
-        if (hasActiveSelection) {
-            val selected = ic.getSelectedText(0)
-            if (!selected.isNullOrEmpty()) {
-                composingWord.setLength(0)
-                clearAutoCorrectCache()
-                hasActiveSelection = false
-                ic.commitText("", 1)
-                val after = ic.getTextBeforeCursor(64, 0)
-                resetLocalTailFrom(after)
-                syncPreviousWordsFrom(after)
-                inputController.updateAutoShift(localTail, prefs.autoCapitalize, fieldSupportsAutoCap)
-                pushKeyboardState()
-                refreshSuggestionsAsync()
-                return
-            }
+        // 1. Always check for an active text selection (even if the host app skipped onUpdateSelection,
+        //    such as Instagram/Facebook New Reel, React Native, or WebView editors!)
+        val selected = try {
+            ic.getSelectedText(0)
+        } catch (_: Throwable) {
+            null
+        }
+        if (!selected.isNullOrEmpty() || hasActiveSelection) {
+            composingWord.setLength(0)
+            clearAutoCorrectCache()
             hasActiveSelection = false
+            ic.finishComposingText()
+            // Hardware KEYCODE_DEL natively deletes highlighted selections across all Android editors
+            sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL)
+            val after = ic.getTextBeforeCursor(64, 0)
+            resetLocalTailFrom(after)
+            syncPreviousWordsFrom(after)
+            inputController.updateAutoShift(localTail, prefs.autoCapitalize, fieldSupportsAutoCap)
+            pushKeyboardState()
+            refreshSuggestionsAsync()
+            return
         }
 
         // 2. Zero-IPC fast composing backspace!
@@ -435,14 +450,19 @@ class IKeysInputMethodService : InputMethodService(), IOSKeyboardView.Callback, 
                 trimLocalTail(1)
             }
         } else {
-            // 3. Delete before cursor cleanly (surrogate-pair & ZWJ emoji safe, minimal IPC)
+            // 3. Delete before cursor cleanly (surrogate-pair & ZWJ emoji safe)
             val textBefore = if (localTail.isNotEmpty()) localTail else ic.getTextBeforeCursor(64, 0)
             val count = if (deleteWord) {
                 TextInputController.computeWordBackspaceCount(textBefore)
             } else {
                 TextInputController.computeSingleBackspaceCount(textBefore)
             }
-            ic.deleteSurroundingText(count, 0)
+            if (!deleteWord && count == 1) {
+                // KEYCODE_DEL also handles hidden selections in custom editors that return null from getSelectedText()
+                sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL)
+            } else {
+                ic.deleteSurroundingText(count, 0)
+            }
             trimLocalTail(count)
             syncPreviousWordsFrom(localTail)
         }
@@ -671,11 +691,22 @@ class IKeysInputMethodService : InputMethodService(), IOSKeyboardView.Callback, 
 
         val info = currentInputEditorInfo
         val isMultiLine = info != null && (info.inputType and InputType.TYPE_TEXT_FLAG_MULTI_LINE) != 0
+        val noEnterAction = info != null && (info.imeOptions and EditorInfo.IME_FLAG_NO_ENTER_ACTION) != 0
 
-        if (!isMultiLine && activeImeActionId != EditorInfo.IME_ACTION_NONE && activeImeActionId != EditorInfo.IME_ACTION_UNSPECIFIED) {
-            ic.performEditorAction(activeImeActionId)
+        if (!isMultiLine && !noEnterAction &&
+            activeImeActionId != EditorInfo.IME_ACTION_NONE &&
+            activeImeActionId != EditorInfo.IME_ACTION_UNSPECIFIED
+        ) {
+            val handled = when {
+                info != null && info.actionId != 0 -> ic.performEditorAction(info.actionId)
+                else -> ic.performEditorAction(activeImeActionId)
+            }
+            if (!handled) {
+                sendDownUpKeyEvents(KeyEvent.KEYCODE_ENTER)
+            }
         } else {
-            ic.commitText("\n", 1)
+            // Real KEYCODE_ENTER works reliably across EditText, Instagram/Facebook, WebViews, React Native & Compose
+            sendDownUpKeyEvents(KeyEvent.KEYCODE_ENTER)
             appendLocalTail("\n")
         }
 
